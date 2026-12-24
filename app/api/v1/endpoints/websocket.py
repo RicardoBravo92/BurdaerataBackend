@@ -1,4 +1,6 @@
+import asyncio
 import html
+import json
 
 from clerk_backend_api.security import (
     TokenVerificationError,
@@ -52,19 +54,38 @@ async def websocket_endpoint(
     authorization: str | None = Header(None),
 ):
     """
-    WebSocket endpoint with token authentication via Authorization header.
+    WebSocket endpoint with Clerk token authentication.
 
-    Client should connect with:
-    ws://host/api/v1/ws/{game_id}
-    Headers: Authorization: Bearer <clerk_jwt>
+    Browser/React Native WebSockets cannot set custom headers, so clients
+    authenticate by sending {"event": "auth", "token": "<clerk_jwt>"} as the
+    first frame. Header-based auth (Authorization: Bearer <clerk_jwt>) is also
+    supported for native ASGI clients. Never send the JWT in the URL.
     """
-    if not authorization or not authorization.startswith("Bearer "):
-        await websocket.close(
-            code=4001, reason="Missing or invalid Authorization header"
-        )
-        return
+    via_header = authorization is not None
+    if via_header:
+        if not authorization.startswith("Bearer "):
+            await websocket.close(
+                code=4001, reason="Missing or invalid Authorization header"
+            )
+            return
+        token = authorization[7:]
+    else:
+        await websocket.accept()
+        try:
+            first = await asyncio.wait_for(websocket.receive_json(), timeout=10)
+        except (TimeoutError, ValueError, json.JSONDecodeError):
+            await websocket.close(code=4001, reason="Missing authentication")
+            return
+        if (
+            not isinstance(first, dict)
+            or first.get("event") != "auth"
+            or not isinstance(first.get("token"), str)
+            or not first["token"]
+        ):
+            await websocket.close(code=4001, reason="Missing authentication")
+            return
+        token = first["token"]
 
-    token = authorization[7:]  # Remove "Bearer " prefix
     user_id = await _authenticate_token(token)
     if not user_id:
         await websocket.close(code=4001, reason="Invalid token")
@@ -76,7 +97,10 @@ async def websocket_endpoint(
             await websocket.close(code=4003, reason="Not a player in this game")
             return
 
-    connected = await ws_manager.connect(websocket, game_id, user_id)
+    if via_header:
+        connected = await ws_manager.connect(websocket, game_id, user_id)
+    else:
+        connected = await ws_manager.register(websocket, game_id, user_id)
     if not connected:
         return
 
@@ -87,6 +111,7 @@ async def websocket_endpoint(
 
             # Handle pong response to heartbeat ping
             if event == "pong":
+                ws_manager.record_pong(game_id, user_id)
                 continue
 
             if event == "send_chat_message":
@@ -121,4 +146,6 @@ async def websocket_endpoint(
             else:
                 await websocket.send_json({"event": "ack", "data": data})
     except WebSocketDisconnect:
+        pass
+    finally:
         ws_manager.disconnect(game_id, user_id)

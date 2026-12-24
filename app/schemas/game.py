@@ -25,7 +25,7 @@ class GameUpdate(BaseModel):
 class GameRead(GameBase):
     id: str
     host_player_id: str
-    created_at: datetime
+    created_at: datetime | None = None
 
     model_config = ConfigDict(from_attributes=True)
 

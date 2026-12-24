@@ -15,8 +15,11 @@ class GamePlayerCreate(GamePlayerBase):
 class GamePlayerRead(GamePlayerBase):
     id: str
     game_id: str
-    is_host: bool
-    joined_at: datetime
+    is_host: bool = False
+    is_ready: bool = False
+    avatar_url: str | None = None
+    profile: dict[str, str] | None = None
+    joined_at: datetime | None = None
     user_full_name: str | None = None
     user_avatar_url: str | None = None
 

@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import time
 from typing import Any
 
 from fastapi import WebSocket
@@ -15,11 +16,16 @@ class ConnectionManager:
 
     # Heartbeat settings
     PING_INTERVAL = 30  # seconds between pings
-    PONG_TIMEOUT = 60  # seconds to wait for pong before closing
+    PONG_TIMEOUT = 60  # seconds without a pong before closing
 
     def __init__(self):
         self._connections: dict[str, dict[str, WebSocket]] = {}
         self._heartbeat_tasks: dict[str, asyncio.Task] = {}
+        self._last_pong: dict[str, float] = {}
+
+    @staticmethod
+    def _key(game_id: str, user_id: str) -> str:
+        return f"{game_id}:{user_id}"
 
     def _count_user_connections(self, user_id: str) -> int:
         """Count total connections for a user across all games."""
@@ -40,69 +46,78 @@ class ConnectionManager:
         return sum(len(c) for c in self._connections.values())
 
     async def connect(self, websocket: WebSocket, game_id: str, user_id: str) -> bool:
-        """
-        Accept connection if within limits.
-        Returns True if connected, False if rejected (connection closed).
-        """
-        # Check total connection limit
+        """Accept and register a connection. Returns False if rejected."""
+        if not await self._check_limits(websocket, game_id, user_id):
+            return False
+        await websocket.accept()
+        return await self.register(websocket, game_id, user_id)
+
+    async def _check_limits(
+        self, websocket: WebSocket, game_id: str, user_id: str
+    ) -> bool:
         if self._count_total_connections() >= self.MAX_TOTAL_CONNECTIONS:
             await websocket.close(code=4008, reason="Server at capacity")
             return False
-
-        # Check per-user limit
         if self._count_user_connections(user_id) >= self.MAX_CONNECTIONS_PER_USER:
             await websocket.close(code=4008, reason="Too many connections for user")
             return False
-
-        # Check per-game limit
         if self._count_game_connections(game_id) >= self.MAX_CONNECTIONS_PER_GAME:
             await websocket.close(code=4008, reason="Game at capacity")
             return False
+        return True
 
-        await websocket.accept()
+    async def register(self, websocket: WebSocket, game_id: str, user_id: str) -> bool:
+        """Register an already-accepted WebSocket for a game/user."""
+        if not await self._check_limits(websocket, game_id, user_id):
+            return False
+
+        key = self._key(game_id, user_id)
+        # Replace a stale socket for the same (game, user) instead of leaking it.
+        previous = self._connections.get(game_id, {}).get(user_id)
+        if previous is not None and previous is not websocket:
+            self._stop_heartbeat(game_id, user_id)
+            try:
+                await previous.close(code=4008, reason="Replaced by new connection")
+            except (RuntimeError, ConnectionError):
+                pass
+
         if game_id not in self._connections:
             self._connections[game_id] = {}
         self._connections[game_id][user_id] = websocket
-
-        # Start heartbeat for this connection
         self._start_heartbeat(game_id, user_id, websocket)
+        self._last_pong[key] = time.monotonic()
         return True
+
+    def record_pong(self, game_id: str, user_id: str) -> None:
+        """Update the last-pong timestamp when the client answers a ping."""
+        key = self._key(game_id, user_id)
+        if key in self._last_pong and key in self._heartbeat_tasks:
+            self._last_pong[key] = time.monotonic()
 
     def _start_heartbeat(
         self, game_id: str, user_id: str, websocket: WebSocket
     ) -> None:
-        """Start a background task to send periodic pings."""
+        """Send periodic pings and close sockets that stop answering pongs."""
+        key = self._key(game_id, user_id)
 
         async def heartbeat():
             try:
                 while True:
                     await asyncio.sleep(self.PING_INTERVAL)
-                    # Check if connection still exists
                     if (
                         game_id not in self._connections
-                        or user_id not in self._connections[game_id]
-                        or self._connections[game_id][user_id] != websocket
+                        or self._connections[game_id].get(user_id) is not websocket
                     ):
                         break
 
+                    now = time.monotonic()
+                    if now - self._last_pong.get(key, now) > self.PONG_TIMEOUT:
+                        await websocket.close(code=4009, reason="Heartbeat timeout")
+                        break
+
                     try:
-                        # Send ping and wait for pong
-                        pong_waiter = asyncio.create_task(websocket.receive())
-
                         await websocket.send_json({"event": "ping"})
-
-                        # Wait for pong with timeout
-                        try:
-                            await asyncio.wait_for(
-                                pong_waiter, timeout=self.PONG_TIMEOUT
-                            )
-                        except TimeoutError:
-                            # No pong received - close connection
-                            await websocket.close(code=4009, reason="Heartbeat timeout")
-                            break
-
                     except (asyncio.CancelledError, ConnectionError, RuntimeError) as e:
-                        # Connection error - will be handled by disconnect
                         logger.debug("WebSocket ping error: %s", e)
                         break
             except asyncio.CancelledError:
@@ -110,15 +125,16 @@ class ConnectionManager:
             except (ConnectionError, RuntimeError) as e:
                 logger.debug("Heartbeat task error: %s", e)
 
-        task = asyncio.create_task(heartbeat())
-        self._heartbeat_tasks[f"{game_id}:{user_id}"] = task
+        self._stop_heartbeat(game_id, user_id)
+        self._heartbeat_tasks[key] = asyncio.create_task(heartbeat())
 
     def _stop_heartbeat(self, game_id: str, user_id: str) -> None:
         """Stop the heartbeat task for a connection."""
-        key = f"{game_id}:{user_id}"
-        if key in self._heartbeat_tasks:
-            self._heartbeat_tasks[key].cancel()
-            del self._heartbeat_tasks[key]
+        key = self._key(game_id, user_id)
+        task = self._heartbeat_tasks.pop(key, None)
+        if task is not None:
+            task.cancel()
+        self._last_pong.pop(key, None)
 
     def disconnect(self, game_id: str, user_id: str) -> None:
         self._stop_heartbeat(game_id, user_id)
@@ -132,7 +148,7 @@ class ConnectionManager:
             return
         message = {"event": event, "data": data}
         disconnected = []
-        for user_id, ws in self._connections[game_id].items():
+        for user_id, ws in list(self._connections[game_id].items()):
             try:
                 await ws.send_json(message)
             except (RuntimeError, ConnectionError) as e:

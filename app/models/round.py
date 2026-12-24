@@ -1,8 +1,12 @@
+from sqlalchemy import UniqueConstraint
 from sqlmodel import Field, SQLModel
 
 
 class Round(SQLModel, table=True):
     __tablename__ = "rounds"
+    __table_args__ = (
+        UniqueConstraint("game_id", "round_number", name="uq_rounds_game_number"),
+    )
 
     id: str = Field(primary_key=True, max_length=36)
     game_id: str = Field(

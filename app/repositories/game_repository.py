@@ -12,15 +12,24 @@ from app.models.round_answer import RoundAnswer
 
 
 class GameRepository:
-    async def get_game_by_id(self, db: AsyncSession, game_id: str) -> Game | None:
+    async def get_game_by_id(
+        self, db: AsyncSession, game_id: str, *, lock: bool = False
+    ) -> Game | None:
+        if lock:
+            result = await db.execute(
+                select(Game).where(Game.id == game_id).with_for_update()
+            )
+            return result.scalar_one_or_none()
         return await db.get(Game, game_id)
 
     async def get_game_by_code(self, db: AsyncSession, code: str) -> Game | None:
         result = await db.execute(select(Game).where(Game.code == code))
         return result.scalar_one_or_none()
 
-    async def resolve_game(self, db: AsyncSession, code_or_id: str) -> Game | None:
-        g = await self.get_game_by_id(db, code_or_id)
+    async def resolve_game(
+        self, db: AsyncSession, code_or_id: str, *, lock: bool = False
+    ) -> Game | None:
+        g = await self.get_game_by_id(db, code_or_id, lock=lock)
         if g:
             return g
         return await self.get_game_by_code(db, code_or_id)

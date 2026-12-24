@@ -1,3 +1,6 @@
+import html
+from urllib.parse import urlparse
+
 import resend
 
 from app.core.config import settings
@@ -13,6 +16,11 @@ class EmailService:
         self, to_email: str, user_name: str, recovery_link: str
     ) -> dict:
         """Send password recovery email in English."""
+        safe_name = html.escape(user_name, quote=True)
+        parsed = urlparse(recovery_link)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            raise ValueError("Invalid recovery link")
+        safe_link = html.escape(recovery_link, quote=True)
         html_content = f"""
         <!DOCTYPE html>
         <html>
@@ -23,11 +31,11 @@ class EmailService:
         <body style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px;">
             <div style="background-color: #f8f9fa; padding: 30px; border-radius: 10px;">
                 <h1 style="color: #333; text-align: center;">Password Recovery</h1>
-                <p style="color: #555; font-size: 16px;">Hello {user_name},</p>
+                <p style="color: #555; font-size: 16px;">Hello {safe_name},</p>
                 <p style="color: #555; font-size: 16px;">We received a request to reset your password for your Burdaerata account.</p>
                 <p style="color: #555; font-size: 16px;">Click the button below to reset your password:</p>
                 <div style="text-align: center; margin: 30px 0;">
-                    <a href="{recovery_link}" style="background-color: #007bff; color: white; padding: 12px 30px; text-decoration: none; border-radius: 5px; font-size: 16px;">Reset Password</a>
+                    <a href="{safe_link}" style="background-color: #007bff; color: white; padding: 12px 30px; text-decoration: none; border-radius: 5px; font-size: 16px;">Reset Password</a>
                 </div>
                 <p style="color: #555; font-size: 16px;">If you didn't request this, please ignore this email.</p>
                 <p style="color: #555; font-size: 16px;">This link will expire in 24 hours.</p>
@@ -50,6 +58,7 @@ class EmailService:
 
     async def send_registration_success(self, to_email: str, user_name: str) -> dict:
         """Send successful registration email in English."""
+        safe_name = html.escape(user_name, quote=True)
         html_content = f"""
         <!DOCTYPE html>
         <html>
@@ -60,7 +69,7 @@ class EmailService:
         <body style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px;">
             <div style="background-color: #f8f9fa; padding: 30px; border-radius: 10px;">
                 <h1 style="color: #333; text-align: center;">Welcome to Burdaerata!</h1>
-                <p style="color: #555; font-size: 16px;">Hello {user_name},</p>
+                <p style="color: #555; font-size: 16px;">Hello {safe_name},</p>
                 <p style="color: #555; font-size: 16px;">Thank you for joining Burdaerata! Your account has been created successfully.</p>
                 <p style="color: #555; font-size: 16px;">You're now ready to play the most hilarious card game with your friends!</p>
                 <div style="text-align: center; margin: 30px 0;">

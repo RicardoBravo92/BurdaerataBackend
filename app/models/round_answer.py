@@ -1,10 +1,14 @@
 from typing import Any
 
+from sqlalchemy import UniqueConstraint
 from sqlmodel import JSON, Field, SQLModel
 
 
 class RoundAnswer(SQLModel, table=True):
     __tablename__ = "round_answers"
+    __table_args__ = (
+        UniqueConstraint("round_id", "user_id", name="uq_round_answers_round_user"),
+    )
 
     id: str = Field(primary_key=True, max_length=36)
     round_id: str = Field(

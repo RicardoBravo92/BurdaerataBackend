@@ -17,7 +17,8 @@ class RoundAnswerCreate(RoundAnswerBase):
 
 class RoundAnswerRead(RoundAnswerBase):
     id: str
-    created_at: datetime
+    created_at: datetime | None = None
     user_full_name: str | None = None
+    user: dict[str, str] | None = None
 
     model_config = ConfigDict(from_attributes=True)

@@ -1,3 +1,5 @@
+import logging
+
 from fastapi import APIRouter, HTTPException, Request, status
 
 from app.api.dependencies import CurrentUserDep, DbDep
@@ -31,6 +33,7 @@ from app.services.exceptions import (
 from app.services.game_service import game_service
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 
 def _handle_service_error(e: Exception) -> HTTPException:
@@ -68,6 +71,7 @@ def _handle_service_error(e: Exception) -> HTTPException:
     if isinstance(e, PlayerAlreadyInGameError):
         return HTTPException(status_code=409, detail=e.detail)
     # Fallback for unexpected errors
+    logger.exception("Unhandled game service error", exc_info=e)
     return HTTPException(status_code=500, detail="Internal server error")
 
 
@@ -107,7 +111,7 @@ async def get_game(
     current_user: CurrentUserDep,
     db: DbDep,
 ) -> GameRead:
-    game = await game_service.get_game_by_id(db, game_id)
+    game = await game_service.get_game_by_id(db, game_id, current_user.id)
     if not game:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Game not found"
@@ -135,7 +139,7 @@ async def get_game_players(
     current_user: CurrentUserDep,
     db: DbDep,
 ) -> list[GamePlayerRead]:
-    players = await game_service.get_game_players(db, game_id)
+    players = await game_service.get_game_players(db, game_id, current_user.id)
     return players
 
 
@@ -159,7 +163,7 @@ async def get_last_round(
     current_user: CurrentUserDep,
     db: DbDep,
 ) -> RoundRead:
-    round_obj = await game_service.get_last_round(db, game_id)
+    round_obj = await game_service.get_last_round(db, game_id, current_user.id)
     if not round_obj:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="No rounds found"
@@ -185,7 +189,7 @@ async def get_round_answers(
     current_user: CurrentUserDep,
     db: DbDep,
 ) -> list[RoundAnswerRead]:
-    answers = await game_service.get_round_answers(db, round_id)
+    answers = await game_service.get_round_answers(db, round_id, current_user.id)
     return answers
 
 

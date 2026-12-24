@@ -23,7 +23,7 @@ class RoundUpdate(BaseModel):
 class RoundRead(RoundBase):
     id: str
     game_id: str
-    created_at: datetime
+    created_at: datetime | None = None
 
     model_config = ConfigDict(from_attributes=True)
 

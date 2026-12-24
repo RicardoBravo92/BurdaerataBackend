@@ -1,9 +1,10 @@
 import logging
+from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import select
 
-from app.api.dependencies import DbDep
+from app.api.dependencies import DbDep, get_current_user
 from app.core.config import settings
 from app.core.rate_limit import limiter
 from app.models.user import User
@@ -72,14 +73,26 @@ async def send_registration_email(
     request: Request,
     body: RegistrationEmailRequest,
     db: DbDep,
+    current_user: Annotated[User | None, Depends(get_current_user)] = None,
 ) -> RegistrationEmailResponse:
+    to_email = body.email
+    user_name = body.user_name
+    if current_user is not None:
+        if current_user.email and body.email.lower() != current_user.email.lower():
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Email does not match the authenticated user",
+            )
+        to_email = current_user.email or body.email
+        user_name = current_user.full_name or body.user_name
+
     try:
         await email_service.send_registration_success(
-            to_email=body.email,
-            user_name=body.user_name,
+            to_email=to_email,
+            user_name=user_name,
         )
     except Exception:
-        logger.exception("Failed to send registration email to %s", body.email)
+        logger.exception("Failed to send registration email to %s", to_email)
         # Don't leak internal error details
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,

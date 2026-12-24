@@ -5,6 +5,7 @@ from typing import Any
 from uuid import uuid4
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.ws_manager import ws_manager
@@ -122,13 +123,23 @@ class GameService:
         await game_repository.add(db, game)
         gp = GamePlayer(id=str(uuid4()), game_id=gid, user_id=user_id, score=0)
         await game_repository.add(db, gp)
-        await db.commit()
+        try:
+            await db.commit()
+        except IntegrityError as e:
+            await db.rollback()
+            raise ValueError("Failed to generate unique game code") from e
         await db.refresh(game)
 
         await ws_manager.send_to_game(gid, "game_created", game.model_dump())
         return game
 
-    async def get_game_by_id(self, db: AsyncSession, game_id: str) -> Game | None:
+    async def get_game_by_id(
+        self, db: AsyncSession, game_id: str, user_id: str | None = None
+    ) -> Game | None:
+        if user_id is not None and not await game_repository.get_player_row(
+            db, game_id, user_id
+        ):
+            raise NotInGameError()
         return await game_repository.get_game_by_id(db, game_id)
 
     async def get_game_by_code(self, db: AsyncSession, code: str) -> Game | None:
@@ -138,7 +149,7 @@ class GameService:
         self, db: AsyncSession, user_id: str, code_or_game_id: str
     ) -> Game:
         await ensure_clerk_user(db, user_id)
-        game = await game_repository.resolve_game(db, code_or_game_id)
+        game = await game_repository.resolve_game(db, code_or_game_id, lock=True)
         if not game:
             raise GameNotFoundError()
 
@@ -154,7 +165,11 @@ class GameService:
 
         gp = GamePlayer(id=str(uuid4()), game_id=game.id, user_id=user_id, score=0)
         await game_repository.add(db, gp)
-        await db.commit()
+        try:
+            await db.commit()
+        except IntegrityError as e:
+            await db.rollback()
+            raise PlayerAlreadyInGameError() from e
 
         await ws_manager.send_to_game(
             game.id, "player_joined", {"user_id": user_id, "game": game.model_dump()}
@@ -162,8 +177,12 @@ class GameService:
         return game
 
     async def get_game_players(
-        self, db: AsyncSession, game_id: str
+        self, db: AsyncSession, game_id: str, user_id: str | None = None
     ) -> list[dict[str, Any]]:
+        if user_id is not None and not await game_repository.get_player_row(
+            db, game_id, user_id
+        ):
+            raise NotInGameError()
         game = await game_repository.get_game_by_id(db, game_id)
         if not game:
             return []
@@ -176,7 +195,7 @@ class GameService:
         ]
 
     async def start_game(self, db: AsyncSession, user_id: str, game_id: str) -> Round:
-        game = await game_repository.get_game_by_id(db, game_id)
+        game = await game_repository.get_game_by_id(db, game_id, lock=True)
         if not game:
             raise GameNotFoundError()
         if game.status != "waiting":
@@ -206,7 +225,11 @@ class GameService:
         db.add(game)
 
         await self._deal_cards(db, game_id, players)
-        await db.commit()
+        try:
+            await db.commit()
+        except IntegrityError as e:
+            await db.rollback()
+            raise GameAlreadyStartedError() from e
 
         await ws_manager.send_to_game(
             game_id, "game_started", {"round": round_obj.model_dump()}
@@ -214,13 +237,19 @@ class GameService:
         await ws_manager.send_to_game(game_id, "new_round", round_obj.model_dump())
         return round_obj
 
-    async def get_last_round(self, db: AsyncSession, game_id: str) -> Round | None:
+    async def get_last_round(
+        self, db: AsyncSession, game_id: str, user_id: str | None = None
+    ) -> Round | None:
+        if user_id is not None and not await game_repository.get_player_row(
+            db, game_id, user_id
+        ):
+            raise NotInGameError()
         return await game_repository.get_last_round(db, game_id)
 
     async def start_next_round(
         self, db: AsyncSession, user_id: str, game_id: str
     ) -> Round:
-        game = await game_repository.get_game_by_id(db, game_id)
+        game = await game_repository.get_game_by_id(db, game_id, lock=True)
         if not game:
             raise GameNotFoundError()
         if game.status != "playing":
@@ -252,7 +281,11 @@ class GameService:
             winning_answer_id=None,
         )
         await game_repository.add(db, next_round)
-        await db.commit()
+        try:
+            await db.commit()
+        except IntegrityError as e:
+            await db.rollback()
+            raise RoundAlreadyFinishedError() from e
 
         await ws_manager.send_to_game(game_id, "new_round", next_round.model_dump())
         return next_round
@@ -263,6 +296,11 @@ class GameService:
         round_obj = await game_repository.get_round(db, round_id)
         if not round_obj:
             raise GameNotFoundError("Round not found")
+        game = await game_repository.get_game_by_id(db, round_obj.game_id, lock=True)
+        if not game or game.status == "finished":
+            raise GameNotInProgressError()
+        if not await game_repository.get_player_row(db, round_obj.game_id, user_id):
+            raise NotInGameError()
         if round_obj.status != "submitting":
             raise RoundNotAcceptingAnswersError()
         if round_obj.judge_user_id == user_id:
@@ -272,12 +310,14 @@ class GameService:
         if existing:
             raise AlreadySubmittedError()
 
-        clean = [c for c in cards_used if c]
+        clean = list(dict.fromkeys(c for c in cards_used if c))
         if not clean:
             raise InvalidCardsError("You must submit at least one card")
 
         row = await game_repository.get_player_cards_row(db, round_obj.game_id, user_id)
-        current = list(row.cards or []) if row else []
+        if row is None:
+            raise InvalidCardsError("You do not have a hand in this game")
+        current = list(row.cards or [])
         for card_id in clean:
             if card_id not in current:
                 raise InvalidCardsError("You do not have one of the submitted cards")
@@ -307,10 +347,17 @@ class GameService:
                 new_cards.append(card.id)
                 used_ids.add(card.id)
 
+        if len(new_cards) < len(clean):
+            raise InvalidCardsError("Not enough unused answer cards in pool")
+
         current.extend(new_cards)
         row.cards = current
         db.add(row)
-        await db.commit()
+        try:
+            await db.commit()
+        except IntegrityError as e:
+            await db.rollback()
+            raise AlreadySubmittedError() from e
 
         prof = await db.get(User, user_id)
         answer_data = _answer_to_dict(ans, prof)
@@ -320,9 +367,23 @@ class GameService:
         return answer_data
 
     async def get_round_answers(
-        self, db: AsyncSession, round_id: str
+        self, db: AsyncSession, round_id: str, user_id: str | None = None
     ) -> list[dict[str, Any]]:
-        answers = list(await game_repository.list_answers(db, round_id))
+        round_obj = await game_repository.get_round(db, round_id)
+        if not round_obj:
+            raise GameNotFoundError("Round not found")
+        if user_id is not None:
+            if not await game_repository.get_player_row(db, round_obj.game_id, user_id):
+                raise NotInGameError()
+            if round_obj.status == "submitting":
+                # During submission, only reveal the caller's own answer so
+                # opponents' cards cannot be copied before judging.
+                own = await game_repository.get_answer_by_user(db, round_id, user_id)
+                answers = [own] if own else []
+            else:
+                answers = list(await game_repository.list_answers(db, round_id))
+        else:
+            answers = list(await game_repository.list_answers(db, round_id))
         uids = {a.user_id for a in answers}
         users = await _load_users_map(db, uids)
         return [_answer_to_dict(a, users.get(a.user_id)) for a in answers]
@@ -337,6 +398,7 @@ class GameService:
         round_obj = await game_repository.get_round(db, round_id)
         if not round_obj:
             raise GameNotFoundError("Round not found")
+        await game_repository.get_game_by_id(db, round_obj.game_id, lock=True)
         if round_obj.judge_user_id != user_id:
             raise JudgeCannotSubmitError()
         if round_obj.status == "finished":
@@ -370,6 +432,15 @@ class GameService:
 
         await db.commit()
 
+        await ws_manager.send_to_game(
+            round_obj.game_id,
+            "round_finished",
+            {
+                "round_id": round_obj.id,
+                "winning_answer_id": winning_answer_id,
+            },
+        )
+
         game = await game_repository.get_game_by_id(db, round_obj.game_id)
         if (
             game
@@ -378,6 +449,7 @@ class GameService:
         ):
             game.status = "finished"
             db.add(game)
+            await db.commit()
 
             await ws_manager.send_to_game(
                 game.id,
@@ -387,21 +459,14 @@ class GameService:
                     "winner_score": gplayer.score,
                 },
             )
-
-        await ws_manager.send_to_game(
-            round_obj.game_id,
-            "round_finished",
-            {
-                "round_id": round_obj.id,
-                "winning_answer_id": winning_answer_id,
-            },
-        )
         winner_profile = await db.get(User, answer.user_id)
         return _answer_to_dict(answer, winner_profile)
 
     async def get_player_cards(
         self, db: AsyncSession, game_id: str, user_id: str
     ) -> dict[str, Any]:
+        if not await game_repository.get_player_row(db, game_id, user_id):
+            raise NotInGameError()
         row = await game_repository.get_player_cards_row(db, game_id, user_id)
         cards = list(row.cards) if row and row.cards else []
         return {"game_id": game_id, "user_id": user_id, "cards": cards}
@@ -409,6 +474,11 @@ class GameService:
     async def leave_game(
         self, db: AsyncSession, user_id: str, game_id: str
     ) -> dict[str, Any]:
+        game = await game_repository.get_game_by_id(db, game_id, lock=True)
+        if not game:
+            raise GameNotFoundError()
+        if not await game_repository.get_player_row(db, game_id, user_id):
+            raise NotInGameError()
         last_round = await game_repository.get_last_round(db, game_id)
 
         await game_repository.delete_player(db, game_id, user_id)
