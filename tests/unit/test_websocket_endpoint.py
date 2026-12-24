@@ -13,6 +13,10 @@ class FakeWebSocket:
         self.messages = list(messages or [])
         self.sent = []
         self.closed = []
+        self.accepted = False
+
+    async def accept(self):
+        self.accepted = True
 
     async def close(self, code, reason):
         self.closed.append((code, reason))
@@ -58,6 +62,8 @@ class ChatSession:
 class FakeWSManager:
     def __init__(self):
         self.connect = AsyncMock()
+        self.register = AsyncMock(return_value=True)
+        self.record_pong = MagicMock()
         self.broadcast_to_game = AsyncMock()
         self.disconnect = MagicMock()
 
@@ -234,6 +240,47 @@ class TestWebsocketEndpoint:
 
         ws_manager.broadcast_to_game.assert_not_awaited()
         ws_manager.disconnect.assert_called_once()
+
+    async def test_first_frame_auth(self, monkeypatch):
+        async def _auth(token):
+            assert token == "browser-jwt"
+            return "user-1"
+
+        monkeypatch.setattr(ws_endpoints, "_authenticate_token", _auth)
+        repo = AsyncMock()
+        repo.get_player_row.return_value = MagicMock()
+        monkeypatch.setattr(ws_endpoints, "game_repository", repo)
+        monkeypatch.setattr(
+            ws_endpoints, "AsyncSessionLocal", lambda: FakeSessionCM(ChatSession())
+        )
+        ws_manager = FakeWSManager()
+        monkeypatch.setattr(ws_endpoints, "ws_manager", ws_manager)
+
+        ws = FakeWebSocket(
+            messages=[
+                {"event": "auth", "token": "browser-jwt"},
+                {"event": "pong"},
+            ]
+        )
+
+        await ws_endpoints.websocket_endpoint(ws, "game-1", authorization=None)
+
+        assert ws.accepted is True
+        ws_manager.register.assert_awaited_once_with(ws, "game-1", "user-1")
+        ws_manager.connect.assert_not_awaited()
+        ws_manager.record_pong.assert_called_once_with("game-1", "user-1")
+        ws_manager.disconnect.assert_called_once_with("game-1", "user-1")
+
+    async def test_first_frame_invalid_auth(self, monkeypatch):
+        ws_manager = FakeWSManager()
+        monkeypatch.setattr(ws_endpoints, "ws_manager", ws_manager)
+        ws = FakeWebSocket(messages=[{"event": "chat", "data": {}}])
+
+        await ws_endpoints.websocket_endpoint(ws, "game-1", authorization=None)
+
+        assert ws.accepted is True
+        assert ws.closed == [(4001, "Missing authentication")]
+        ws_manager.register.assert_not_awaited()
 
 
 # Re-export test dependencies

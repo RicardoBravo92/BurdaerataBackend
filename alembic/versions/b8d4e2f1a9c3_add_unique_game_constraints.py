@@ -18,17 +18,20 @@ depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
-    op.create_unique_index(
-        "uq_game_players_game_user", "game_players", ["game_id", "user_id"]
+    op.create_index(
+        "uq_game_players_game_user", "game_players", ["game_id", "user_id"], unique=True
     )
-    op.create_unique_index(
-        "uq_rounds_game_number", "rounds", ["game_id", "round_number"]
+    op.create_index(
+        "uq_rounds_game_number", "rounds", ["game_id", "round_number"], unique=True
     )
-    op.create_unique_index(
-        "uq_round_answers_round_user", "round_answers", ["round_id", "user_id"]
+    op.create_index(
+        "uq_round_answers_round_user",
+        "round_answers",
+        ["round_id", "user_id"],
+        unique=True,
     )
-    op.create_unique_index(
-        "uq_player_cards_game_user", "player_cards", ["game_id", "user_id"]
+    op.create_index(
+        "uq_player_cards_game_user", "player_cards", ["game_id", "user_id"], unique=True
     )
 
 

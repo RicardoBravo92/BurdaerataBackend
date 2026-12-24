@@ -111,7 +111,10 @@ async def get_game(
     current_user: CurrentUserDep,
     db: DbDep,
 ) -> GameRead:
-    game = await game_service.get_game_by_id(db, game_id, current_user.id)
+    try:
+        game = await game_service.get_game_by_id(db, game_id, current_user.id)
+    except Exception as e:
+        raise _handle_service_error(e) from e
     if not game:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Game not found"
@@ -139,8 +142,10 @@ async def get_game_players(
     current_user: CurrentUserDep,
     db: DbDep,
 ) -> list[GamePlayerRead]:
-    players = await game_service.get_game_players(db, game_id, current_user.id)
-    return players
+    try:
+        return await game_service.get_game_players(db, game_id, current_user.id)
+    except Exception as e:
+        raise _handle_service_error(e) from e
 
 
 @router.post("/{game_id}/start", response_model=RoundRead)
@@ -163,7 +168,10 @@ async def get_last_round(
     current_user: CurrentUserDep,
     db: DbDep,
 ) -> RoundRead:
-    round_obj = await game_service.get_last_round(db, game_id, current_user.id)
+    try:
+        round_obj = await game_service.get_last_round(db, game_id, current_user.id)
+    except Exception as e:
+        raise _handle_service_error(e) from e
     if not round_obj:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="No rounds found"
@@ -189,8 +197,10 @@ async def get_round_answers(
     current_user: CurrentUserDep,
     db: DbDep,
 ) -> list[RoundAnswerRead]:
-    answers = await game_service.get_round_answers(db, round_id, current_user.id)
-    return answers
+    try:
+        return await game_service.get_round_answers(db, round_id, current_user.id)
+    except Exception as e:
+        raise _handle_service_error(e) from e
 
 
 @router.post(
@@ -237,8 +247,10 @@ async def get_my_cards(
     current_user: CurrentUserDep,
     db: DbDep,
 ) -> PlayerCardsRead:
-    cards = await game_service.get_player_cards(db, game_id, current_user.id)
-    return cards
+    try:
+        return await game_service.get_player_cards(db, game_id, current_user.id)
+    except Exception as e:
+        raise _handle_service_error(e) from e
 
 
 @router.post("/{game_id}/leave", response_model=LeaveGameResponse)
@@ -247,5 +259,7 @@ async def leave_game(
     current_user: CurrentUserDep,
     db: DbDep,
 ) -> LeaveGameResponse:
-    result = await game_service.leave_game(db, current_user.id, game_id)
-    return result
+    try:
+        return await game_service.leave_game(db, current_user.id, game_id)
+    except Exception as e:
+        raise _handle_service_error(e) from e
